@@ -819,6 +819,134 @@ def dioptric_dose(
     return float(d.sum() * sample_period_s / 3600.0)
 
 
+# ---------------------------------------------------------------------------
+# Loading a recording (numpy only -- no pandas / Qt, so this module stays
+# usable on its own). VEET_TOF_Viewer.py wraps the same parser.
+# ---------------------------------------------------------------------------
+
+TOF_RETURN_COLS = 64  # zones per return
+# time_stamp, TOF, Conf1 x64, Conf2 x64, Dist1 x64, Dist2 x64 -- same column
+# order as VEET_Data_Charting.py's self.headers['TOF'].
+TOF_FIELDS_PER_ROW = 2 + 4 * TOF_RETURN_COLS
+DEFAULT_SAMPLE_PERIOD_S = 5.0
+
+
+@dataclass
+class Recording:
+    """One VEET recording's TOF channel, frames sorted by time.
+
+    ``times_utc_s`` is epoch seconds (UTC); NaN where a timestamp was
+    unreadable. ``z2_mm``/``conf2_raw`` are None for single-return files.
+    """
+
+    times_utc_s: np.ndarray      # (n,)
+    z1_mm: np.ndarray            # (n, 8, 8)
+    conf1_raw: np.ndarray
+    z2_mm: "np.ndarray | None"
+    conf2_raw: "np.ndarray | None"
+    sample_period_s: float
+    serial_number: str = ""
+    firmware: str = ""
+    source: str = ""
+
+
+def _to_float(fields) -> np.ndarray:
+    try:
+        return np.array(fields, dtype=float)
+    except ValueError:
+        out = np.full(len(fields), np.nan)
+        for i, v in enumerate(fields):
+            try:
+                out[i] = float(v)
+            except ValueError:
+                pass
+        return out
+
+
+def _epoch_seconds(raw: np.ndarray) -> np.ndarray:
+    """Epoch seconds or milliseconds (auto-detected from the first value)."""
+    finite = raw[np.isfinite(raw)]
+    if finite.size and len(str(int(finite[0]))) >= 13:
+        return raw / 1000.0
+    return raw
+
+
+def _sample_period_from_inf(inf_line: "str | None") -> "float | None":
+    """Sample period (s) from the INF line's four per-sensor intervals (ms),
+    if they agree -- see VEET_TOF_INTEGRATION.md section 2."""
+    if not inf_line:
+        return None
+    parts = [p.strip() for p in inf_line.split(",")]
+    if len(parts) < 7:
+        return None
+    try:
+        values_ms = [float(v) for v in parts[-5:-1]]
+    except ValueError:
+        return None
+    if len(set(values_ms)) == 1 and values_ms[0] > 0:
+        return values_ms[0] / 1000.0
+    return None
+
+
+def find_sensor_csv(path: "str | Path") -> Path:
+    """A *Sensor_Data.csv file, or the one inside a device folder."""
+    p = Path(path)
+    if p.is_file():
+        return p
+    if p.is_dir():
+        for child in sorted(p.iterdir()):
+            if child.is_file() and child.name.lower().endswith("sensor_data.csv"):
+                return child
+        raise FileNotFoundError(f"No *Sensor_Data.csv found in {p}")
+    raise FileNotFoundError(f"{p} does not exist")
+
+
+def load_recording(path: "str | Path") -> Recording:
+    """Read the TOF channel of a VEET recording.
+
+    ``path`` is the device folder the VEET writes (containing a file ending
+    in ``Sensor_Data.csv``) or that file itself. Only the INF and TOF rows are
+    read; other sensors are ignored.
+    """
+    csv_path = find_sensor_csv(path)
+    inf_line = None
+    rows = []
+    with open(csv_path, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            if inf_line is None and ",INF," in line:
+                inf_line = line.strip()
+            elif ",TOF," in line:
+                fields = line.strip().split(",")
+                fields = (fields + [""] * TOF_FIELDS_PER_ROW)[:TOF_FIELDS_PER_ROW]
+                rows.append(fields)
+    if not rows:
+        raise ValueError(f"No TOF rows found in {csv_path}")
+
+    times = _epoch_seconds(_to_float([r[0] for r in rows]))
+    values = np.stack([_to_float(r[2:]) for r in rows])
+    n = values.shape[0]
+    conf1, conf2, dist1, dist2 = (
+        values[:, i * TOF_RETURN_COLS:(i + 1) * TOF_RETURN_COLS].reshape(n, 8, 8) for i in range(4))
+
+    order = np.argsort(times, kind="stable")  # NaN timestamps sort last
+    times, conf1, conf2, dist1, dist2 = (a[order] for a in (times, conf1, conf2, dist1, dist2))
+    z2_present = bool(np.isfinite(dist2).any() or np.isfinite(conf2).any())
+
+    period = _sample_period_from_inf(inf_line)
+    if not period:
+        diffs = np.diff(times)
+        diffs = diffs[np.isfinite(diffs)]
+        period = float(np.median(diffs)) if diffs.size else DEFAULT_SAMPLE_PERIOD_S
+
+    ip = [p.strip() for p in inf_line.split(",")] if inf_line else []
+    return Recording(
+        times_utc_s=times, z1_mm=dist1, conf1_raw=conf1,
+        z2_mm=dist2 if z2_present else None, conf2_raw=conf2 if z2_present else None,
+        sample_period_s=period, serial_number=ip[3] if len(ip) > 3 else "",
+        firmware=ip[4] if len(ip) > 4 else "", source=csv_path.name,
+    )
+
+
 if __name__ == "__main__":
     print(f"Confidence thresholds: {CONFIDENCE_THRESHOLDS_SOURCE}")
     print(f"Gate v{CONFIDENCE_GATE_VERSION}: {CONFIDENCE_CURVE_DESCRIPTION}")

@@ -1,0 +1,4 @@
+numpy>=1.24
+matplotlib>=3.7
+# Only for the bench GUI (veet_tof_confidence_gui.py); the command-line tools do not need it.
+PySide6>=6.5

@@ -53,35 +53,7 @@ def find_file_with_suffix(directory, suffix):
 
 # --- Loading -----------------------------------------------------------
 
-TOF_RETURN_COLS = 64  # zones per return
-# time_stamp, TOF, Conf1 x64, Conf2 x64, Dist1 x64, Dist2 x64 -- same column
-# order as VEET_Data_Charting.py's self.headers['TOF'].
-TOF_FIELDS_PER_ROW = 2 + 4 * TOF_RETURN_COLS
-
-
-def _parse_timestamps(raw_values):
-    """Epoch seconds or milliseconds (auto-detected) -> UTC datetimes."""
-    ts = pd.to_numeric(pd.Series(raw_values), errors='coerce')
-    sample = ts.dropna().iloc[0] if ts.notna().any() else 0
-    unit = 'ms' if len(str(int(sample))) >= 13 else 's'
-    return pd.to_datetime(ts, unit=unit, utc=True)
-
-
-def _sample_period_from_inf(inf_line):
-    """Sample period in seconds from the INF line's four per-sensor interval
-    values (ms) -- see VEET_TOF_INTEGRATION.md §2. None if unavailable."""
-    if not inf_line:
-        return None
-    parts = [p.strip() for p in inf_line.split(',')]
-    if len(parts) < 7:
-        return None
-    try:
-        values_ms = [float(v) for v in parts[-5:-1]]
-    except ValueError:
-        return None
-    if len(set(values_ms)) == 1 and values_ms[0] > 0:
-        return values_ms[0] / 1000.0
-    return None
+TOF_RETURN_COLS = tb.TOF_RETURN_COLS
 
 
 @dataclass
@@ -97,72 +69,18 @@ class TofSession:
     source: str = ''
 
 
-def _pad_or_trim(fields, n):
-    if len(fields) < n:
-        return fields + [''] * (n - len(fields))
-    return fields[:n]
-
-
 def load_from_device_folder(folder):
-    """Parse only the INF and TOF rows of Sensor_Data.csv.
-
-    Deliberately not shared with VEET_Data_Charting.py's parser, which is
-    entangled with the other five sensor types and the multi-window GUI --
-    this stays small and standalone.
-    """
-    sensor_path = find_file_with_suffix(folder, "Sensor_Data.csv")
-    if not sensor_path:
+    """Parse the INF and TOF rows of Sensor_Data.csv via
+    veet_tof_bands.load_recording (numpy-only, shared with veet_tof_gate.py)."""
+    if not os.path.isdir(folder):
         raise FileNotFoundError(f"No *Sensor_Data.csv found in {folder}")
-
-    inf_line = None
-    tof_rows = []
-    with open(sensor_path, 'r', encoding='utf-8', errors='ignore') as f:
-        for line in f:
-            if inf_line is None and ',INF,' in line:
-                inf_line = line.strip()
-            elif ',TOF,' in line:
-                tof_rows.append(line.strip())
-
-    if not tof_rows:
-        raise ValueError(f"No TOF rows found in {sensor_path}")
-
-    parts = [_pad_or_trim(row.split(','), TOF_FIELDS_PER_ROW) for row in tof_rows]
-    arr = np.array(parts, dtype=object)
-
-    times = _parse_timestamps(arr[:, 0])
-    values = pd.DataFrame(arr[:, 2:]).apply(pd.to_numeric, errors='coerce').to_numpy(dtype=float)
-    n = values.shape[0]
-
-    conf1 = values[:, 0 * TOF_RETURN_COLS: 1 * TOF_RETURN_COLS].reshape(n, 8, 8)
-    conf2 = values[:, 1 * TOF_RETURN_COLS: 2 * TOF_RETURN_COLS].reshape(n, 8, 8)
-    dist1 = values[:, 2 * TOF_RETURN_COLS: 3 * TOF_RETURN_COLS].reshape(n, 8, 8)
-    dist2 = values[:, 3 * TOF_RETURN_COLS: 4 * TOF_RETURN_COLS].reshape(n, 8, 8)
-
-    order = np.argsort(times.to_numpy())
-    times = times.iloc[order].reset_index(drop=True)
-    dist1, conf1, dist2, conf2 = dist1[order], conf1[order], dist2[order], conf2[order]
-
-    z2_present = bool(np.isfinite(dist2).any() or np.isfinite(conf2).any())
-
-    period = _sample_period_from_inf(inf_line)
-    if not period:
-        diffs = times.diff().dt.total_seconds().dropna()
-        period = float(diffs.median()) if not diffs.empty else 5.0
-
-    firmware = serial = ''
-    if inf_line:
-        ip = [p.strip() for p in inf_line.split(',')]
-        if len(ip) > 3:
-            serial = ip[3]
-        if len(ip) > 4:
-            firmware = ip[4]
-
+    rec = tb.load_recording(folder)
+    times = pd.Series(pd.to_datetime(rec.times_utc_s, unit='s', utc=True))
     return TofSession(
-        times=times, z1_mm=dist1, conf1_raw=conf1,
-        z2_mm=dist2 if z2_present else None,
-        conf2_raw=conf2 if z2_present else None,
-        sample_period_s=period, serial_number=serial, firmware=firmware,
-        source=os.path.basename(sensor_path),
+        times=times, z1_mm=rec.z1_mm, conf1_raw=rec.conf1_raw,
+        z2_mm=rec.z2_mm, conf2_raw=rec.conf2_raw,
+        sample_period_s=rec.sample_period_s, serial_number=rec.serial_number,
+        firmware=rec.firmware, source=rec.source,
     )
 
 

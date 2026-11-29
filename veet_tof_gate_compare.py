@@ -22,9 +22,9 @@ as the baseline and the live config as the candidate. Reports, per gate:
      probably phantoms getting through.
 
 Writes gate_compare.png and gate_compare_report.md, and prints the tables.
-Uses veet_tof_bands for all gating; borrows VEET_TOF_Viewer.py's session
-loaders rather than duplicating its Sensor_Data.csv parser (that module
-imports PySide6, but no window is created).
+Uses veet_tof_bands for all gating and for reading Sensor_Data.csv. Only the
+*_tof_arrays.npz/.csv exports go through VEET_TOF_Viewer.py's loaders (that
+module imports PySide6, but no window is created).
 
 No wear gating is applied (same as VEET_TOF_Viewer.py), so desk/non-wear
 time is included in both runs equally.
@@ -55,10 +55,11 @@ _COLORS = ("#7f7f7f", "#2e7d32")
 
 
 def load_session(path: str):
-    """Device folder -> Sensor_Data.csv parser; file -> array-export loader."""
-    import VEET_TOF_Viewer as viewer  # deferred: pulls in PySide6
-    if os.path.isdir(path):
-        return viewer.load_from_device_folder(path)
+    """Device folder or *Sensor_Data.csv -> tb.load_recording (numpy only);
+    *_tof_arrays.npz/.csv export -> the viewer's array loader."""
+    if os.path.isdir(path) or path.lower().endswith("sensor_data.csv"):
+        return tb.load_recording(path)
+    import VEET_TOF_Viewer as viewer  # deferred: pulls in PySide6 and pandas
     return viewer.load_array_file(path)
 
 
