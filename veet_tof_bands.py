@@ -114,17 +114,25 @@ ZONE_PITCH_DEG = (FOV_V_DEG / GRID_SHAPE[0], FOV_H_DEG / GRID_SHAPE[1])  # 6.5, 
 # --- Guard band -----------------------------------------------------------
 # Datasheet 7.5.2: VCSEL field of illumination is 41x47 deg at 1/e^2 against a
 # sensor FoV of 41x52 deg. Per axis:
-#   columns (x): FoI 41 deg == FoV 41 deg -> outer columns fully illuminated
+#   columns (x): FoI 41 deg == FoV 41 deg -> outer columns lie inside the 1/e^2
+#                edge across their whole width, but are dim: illumination
+#                falls off toward every edge, so they are lit, not well lit
 #   rows    (y): FoI 47 deg <  FoV 52 deg -> outer rows overrun illumination by
 #                2.5 deg each side, i.e. 38% of the outer row sits beyond 1/e^2
-# The weak perimeter is therefore a ROW problem, not a uniform edge problem.
-# Default guard band trims the top and bottom rows only and keeps all eight
-# columns: 48 zones, full 41 deg horizontal field retained.
+# Measured (bench wall 0.8-1.2 m, 2026-11; white paper section 3.3): confidence
+# falls on all four sides. Outer rows average 0.14 of the brightest zones,
+# outer columns 0.18; the bottom row is weakest (0.11). So the edge weakness is
+# roughly uniform, but only the rows are partly UNLIT. Dimness alone is handled
+# by the distance-dependent gate (a dim zone fails more often rather than
+# reporting a wrong distance); partial illumination is not, so the default
+# guard band trims the top and bottom rows only and keeps all eight columns:
+# 48 zones, full 41 deg horizontal field retained.
 ROW_GUARD = np.zeros(GRID_SHAPE, dtype=bool)
 ROW_GUARD[1:-1, :] = True  # 6 rows x 8 cols = 48 zones
 
-# Conservative alternative: symmetric 6x6 trim, 36 zones. Use if bench data
-# shows column-edge degradation the illumination geometry does not predict.
+# Conservative alternative: symmetric 6x6 trim, 36 zones. The outer columns
+# are nearly as dim as the excluded rows (see above); a 36-zone sensitivity
+# check of reported results is planned (white paper section 6.2).
 INTERIOR = np.zeros(GRID_SHAPE, dtype=bool)
 INTERIOR[1:-1, 1:-1] = True
 
@@ -695,13 +703,14 @@ def spatial_corroboration(
 
 
 def analysis_mask(z_mm: np.ndarray, conf_raw: np.ndarray) -> np.ndarray:
-    """PRIMARY entry point. Confidence gate restricted to the 6x6 analysis field.
+    """PRIMARY entry point. Confidence gate restricted to ANALYSIS_FIELD
+    (ROW_GUARD by default: rows 2-7, all 8 columns, 48 zones).
 
-    The 28 perimeter zones are excluded unconditionally. They sit at the edge
-    of the field where oblique incidence and partial target fill make range
-    inflation most likely, and no free-living ground truth exists against which
-    a recovery heuristic could be validated. Excluding them is a declared,
-    lab-verifiable specification; recovering them is not.
+    The 16 zones of the top and bottom rows are excluded unconditionally: they
+    extend beyond the emitter's field of illumination (see ROW_GUARD), and no
+    free-living ground truth exists against which a recovery heuristic could
+    be validated. Excluding them is a declared, lab-verifiable specification;
+    recovering them is not.
 
     All reported measures derive from this mask.
     """

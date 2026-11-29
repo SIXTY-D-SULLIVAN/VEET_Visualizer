@@ -120,14 +120,14 @@ Band edges are inclusive-low, exclusive-high: a reading of exactly 100 mm belong
 
 The guard band is asymmetric because the underlying defect is. Datasheet §7.5.2 gives VCSEL field of illumination as 47×57° at 5% of max, **41×47° at 1/e²**, and 30×32° FWHM, against a sensor FoV of 41×52°:
 
-- **Columns (x):** FoI 1/e² = 41° equals FoV = 41°. Outer columns are fully illuminated. No guard needed.
+- **Columns (x):** FoI 1/e² = 41° equals FoV = 41°. The outer columns lie inside the 1/e² edge across their whole width, but they are dim, because illumination falls off toward every edge.
 - **Rows (y):** FoI 1/e² = 47° is 5° narrower than FoV = 52°. The outer rows span 19.5–26° off-axis while illumination falls to 1/e² at 23.5°, so 38% of the outer row's angular extent is lit at between 5% and 13.5% of peak.
 
-Empirically observed perimeter weakness therefore has a physical cause, and it is a row phenomenon. Trimming rows only preserves 48 zones and the full 41° horizontal field.
+Measured on the bench (flat wall 0.8–1.2 m behind the notepad/phone targets in TOF_Conf_Test-2obj, 2026-11; white paper §3.3, `whitepaper/src/fig_field.py`), confidence falls on all four sides: the outer rows average 0.14 of the brightest zones, the outer columns 0.18, and the bottom row is weakest at 0.11. The edge weakness is therefore roughly uniform, but only the rows are partly unlit. Dimness alone is handled by the distance-dependent gate (a dim zone fails more often rather than reporting a wrong distance); partial illumination is not. Trimming rows only preserves 48 zones and the full 41° horizontal field.
 
 Beyond that, free-living data has **no ground truth** — there is no reference against which a perimeter-recovery heuristic could be scored. This is not a budget problem; the measurement does not exist. A narrower declared field is lab-verifiable against reference targets, cheaply and definitively.
 
-`INTERIOR` (symmetric 6×6, 36 zones) remains available as the conservative fallback if bench data shows column-edge degradation the illumination geometry does not predict.
+`INTERIOR` (symmetric 6×6, 36 zones) remains available as the conservative fallback. Because the outer columns are nearly as dim as the excluded rows, a 36-zone sensitivity check of the reported results is planned (white paper §6.2).
 
 `spatial_corroboration()` and `zone_mask()` recover guard-band zones having a valid neighbour. **These are diagnostic only.** They exist to use the guard band as an internal consistency channel and to preserve Phase 2 optionality. They must not feed reported measures.
 
