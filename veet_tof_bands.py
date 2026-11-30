@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import json
 import math
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -826,6 +827,88 @@ def dioptric_dose(
         return 0.0
     d = to_diopters(np.asarray(z_mm, dtype=float))[mask]
     return float(d.sum() * sample_period_s / 3600.0)
+
+
+# ---------------------------------------------------------------------------
+# Per-frame summaries: the named simplifications of the gated field (white
+# paper section 3.5). All are computed from the zones a gate accepted, inside
+# the analysis field, ignoring returns nearer than OCCLUSION_MM (something
+# touching or covering the sensor, not a viewing distance). Report results by
+# summary name: on the same gated data they differ several-fold.
+# ---------------------------------------------------------------------------
+
+OCCLUSION_MM = 100.0          # == BANDS[0].z_max_mm
+CONFIRM_TOL_FRAC = 0.15       # nearest_confirmed: neighbour within 15% of the zone's distance
+NEAR_FRACTION_MM = 400.0      # near_fraction: share of zones nearer than 40 cm
+CENTRAL_FIELD = np.zeros(GRID_SHAPE, dtype=bool)
+# Central 4x4 zones (rows/cols 3-6): straight ahead of the HEAD. The sensor does
+# not track the eyes, so this is not the gaze direction; no summary claims to
+# know which zone the wearer is looking at (white paper sections 1 and 6).
+CENTRAL_FIELD[2:6, 2:6] = True
+FRAME_SUMMARIES = ("nearest", "nearest_confirmed", "central_median", "field_median", "near_fraction")
+
+
+def frame_summaries(z_mm: np.ndarray, accepted: np.ndarray) -> dict[str, np.ndarray]:
+    """Per-sample summaries of a gated (n, 8, 8) field.
+
+    ``z_mm``: resolved distances (e.g. from ``resolve_dual_return``; no-return
+    zones at ``NO_RETURN_SENTINEL_MM``). ``accepted``: the zones to use, e.g.
+    ``analysis_mask(z, conf)``; it is intersected with ``ANALYSIS_FIELD``.
+
+    Returns arrays of length n:
+      nearest            nearest accepted zone (mm)
+      nearest_confirmed  nearest accepted zone that at least one of its 8
+                         neighbours, also accepted, agrees with to within
+                         CONFIRM_TOL_FRAC of its distance (mm)
+      central_median     median distance of accepted zones in CENTRAL_FIELD (mm)
+      field_median       median distance of all accepted zones (mm)
+      near_fraction      share of accepted zones nearer than NEAR_FRACTION_MM
+      central_median_D, field_median_D
+                         the two medians taken over the zones' own vergences
+                         (D). With an even number of zones these differ
+                         slightly from 1000 / median distance; for nearest
+                         and nearest_confirmed, 1000 / distance is exact.
+      viewing_zones      number of zones used (accepted, not occluded)
+      occluded_zones     accepted zones nearer than OCCLUSION_MM (left out)
+    Distances are NaN (and near_fraction NaN) when no zone is used.
+    """
+    z = _resolve_no_return(z_mm)
+    acc = np.asarray(accepted, dtype=bool) & ANALYSIS_FIELD
+    if z.shape != acc.shape or z.shape[-2:] != GRID_SHAPE:
+        raise ValueError(f"expected matching (n, 8, 8) arrays, got {z.shape} and {acc.shape}")
+    occluded = acc & (z < OCCLUSION_MM)
+    view = acc & ~occluded
+    Z = np.where(view, z, np.nan)
+    n = Z.shape[0]
+
+    padded = np.pad(Z, ((0, 0), (1, 1), (1, 1)), constant_values=np.nan)
+    confirmed = np.zeros(Z.shape, dtype=bool)
+    with np.errstate(invalid="ignore"):
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == dc == 0:
+                    continue
+                nb = padded[:, 1 + dr:9 + dr, 1 + dc:9 + dc]
+                confirmed |= np.abs(nb - Z) <= CONFIRM_TOL_FRAC * Z
+
+    n_view = view.sum(axis=(-2, -1))
+    with warnings.catch_warnings():   # all-NaN frames -> NaN
+        warnings.simplefilter("ignore", RuntimeWarning)
+        flat = Z.reshape(n, -1)
+        out = {
+            "nearest": np.nanmin(flat, axis=1),
+            "nearest_confirmed": np.nanmin(np.where(confirmed, Z, np.nan).reshape(n, -1), axis=1),
+            "central_median": np.nanmedian(np.where(CENTRAL_FIELD, Z, np.nan).reshape(n, -1), axis=1),
+            "field_median": np.nanmedian(flat, axis=1),
+        }
+        Dz = np.where(view, to_diopters(z), np.nan)
+        out["central_median_D"] = np.nanmedian(np.where(CENTRAL_FIELD, Dz, np.nan).reshape(n, -1), axis=1)
+        out["field_median_D"] = np.nanmedian(Dz.reshape(n, -1), axis=1)
+    near = (view & (z < NEAR_FRACTION_MM)).sum(axis=(-2, -1))
+    out["near_fraction"] = np.where(n_view > 0, near / np.maximum(n_view, 1), np.nan)
+    out["viewing_zones"] = n_view
+    out["occluded_zones"] = occluded.sum(axis=(-2, -1))
+    return out
 
 
 # ---------------------------------------------------------------------------

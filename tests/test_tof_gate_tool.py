@@ -84,3 +84,48 @@ def test_gate_command_writes_outputs(tmp_path):
 def test_gate_command_reports_missing_recording(tmp_path, capsys):
     assert gate.main([str(tmp_path / "missing")]) == 1
     assert "does not exist" in capsys.readouterr().err
+
+
+def _scene():
+    """One frame: wall at 1000 mm, a 2x2 page at 300 mm, one isolated stray zone at
+    200 mm, a 50 mm occluder, and a 150 mm zone in the excluded top row."""
+    z = np.full((1, 8, 8), 1000.0)
+    z[0, 3:5, 3:5] = 300.0          # page (rows/cols 4-5): inside the central 4x4
+    z[0, 6, 0] = 200.0              # isolated stray return, no neighbour agrees
+    z[0, 6, 7] = 50.0               # occluder: ignored
+    z[0, 0, 4] = 150.0              # top row: outside the analysis field
+    return z
+
+
+def test_frame_summaries_definitions():
+    z = _scene()
+    fs = tb.frame_summaries(z, np.ones(z.shape, dtype=bool))
+    assert fs["nearest"][0] == 200.0                 # the stray zone
+    assert fs["nearest_confirmed"][0] == 300.0       # needs a neighbour within 15%
+    assert fs["central_median"][0] == 1000.0         # 4 page zones of 16
+    assert fs["field_median"][0] == 1000.0
+    assert fs["occluded_zones"][0] == 1 and fs["viewing_zones"][0] == 47
+    assert np.isclose(fs["near_fraction"][0], 5 / 47)  # page + stray
+    assert np.isclose(fs["field_median_D"][0], 1.0)
+
+
+def test_frame_summaries_respect_the_gate_and_empty_frames():
+    z = _scene()
+    acc = np.ones(z.shape, dtype=bool)
+    acc[0, 6, 0] = False                             # the gate rejected the stray zone
+    fs = tb.frame_summaries(z, acc)
+    assert fs["nearest"][0] == 300.0
+    none = tb.frame_summaries(z, np.zeros(z.shape, dtype=bool))
+    assert np.isnan(none["nearest"][0]) and np.isnan(none["near_fraction"][0])
+    assert none["viewing_zones"][0] == 0
+
+
+def test_per_frame_csv_has_named_summaries(tmp_path):
+    rows = [_tof_row(T0_MS + 2000 * i, 255, 0, 600, 0) for i in range(3)]
+    dev = _write_device(tmp_path / "dev", rows)
+    assert gate.main([str(dev)]) == 0
+    frames = list(csv.DictReader(open(dev / gate.OUT_SUBDIR / "per_frame.csv")))
+    for col in ("nearest_confirmed_mm", "central_median_mm", "central_median_D", "near_fraction"):
+        assert col in frames[0]
+    assert frames[0]["nearest_confirmed_mm"] == "600" and frames[0]["near_fraction"] == "0.000"
+    assert "nearest_confirmed" in (dev / gate.OUT_SUBDIR / "summary.txt").read_text()

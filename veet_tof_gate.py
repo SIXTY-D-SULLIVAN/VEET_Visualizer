@@ -32,7 +32,6 @@ import hashlib
 import json
 import os
 import sys
-import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -45,7 +44,6 @@ import veet_tof_bands as tb  # noqa: E402
 
 TOOL_VERSION = "1.0"
 OUT_SUBDIR = "tof_gated"
-OCCLUSION_MM = tb.BANDS[0].z_max_mm  # 100 mm: per-frame distances leave these out
 
 
 def _iso(t: float) -> str:
@@ -97,7 +95,7 @@ def summarise(rec: tb.Recording, g: dict) -> dict:
     }
 
 
-def write_summary(path: Path, rec: tb.Recording, s: dict, thresholds: Path) -> None:
+def write_summary(path: Path, rec: tb.Recording, s: dict, thresholds: Path, fs: dict) -> None:
     dt = rec.sample_period_s
     t = rec.times_utc_s[np.isfinite(rec.times_utc_s)]
     fit = tb.CONFIDENCE_FIT
@@ -147,7 +145,22 @@ def write_summary(path: Path, rec: tb.Recording, s: dict, thresholds: Path) -> N
     L.append("")
     L.append("Far (>= 2 m) includes zones with no return, which are treated as optical infinity.")
     L.append("0-10 cm is something touching or covering the sensor, not a viewing distance. It is")
-    L.append("included above to match the white paper, but left out of per_frame.csv distances.")
+    L.append("included above to match the white paper, but left out of the per-frame summaries.")
+    L.append("")
+    L.append("PER-FRAME SUMMARIES (white paper section 3.5; one value per sample, in per_frame.csv)")
+    L.append("Share of all samples, and hours, with the summary nearer than 40 cm and 20 cm.")
+    L.append("Report results by summary name: on the same data they differ several-fold.")
+    n = len(fs["nearest"])
+    for name in ("nearest", "nearest_confirmed", "central_median", "field_median"):
+        v = np.nan_to_num(fs[name], nan=np.inf)
+        p40, p20 = float(np.mean(v < 400)), float(np.mean(v < 200))
+        L.append(f"  {name:<18}  < 40 cm: {100 * p40:5.1f}% ({p40 * n * dt / 3600:.2f} h)"
+                 f"   < 20 cm: {100 * p20:5.1f}% ({p20 * n * dt / 3600:.2f} h)")
+    nf = fs["near_fraction"]
+    L.append(f"  {'near_fraction':<18}  mean {_fmt(100 * float(np.nanmean(nf)) if np.isfinite(nf).any() else float('nan'), 1)}%"
+             " of viewing zones nearer than 40 cm")
+    L.append("Near-work episodes (minimum duration, tolerated gaps) are not defined by this method;")
+    L.append("state the rule you use.")
     path.write_text("\n".join(L) + "\n", encoding="utf-8")
 
 
@@ -177,27 +190,34 @@ def write_histogram_csv(path: Path, s: dict) -> None:
             w.writerow([f"{edges[i]:.2f}", hi, f"{sec / 3600:.4f}"])
 
 
-def write_per_frame_csv(path: Path, rec: tb.Recording, g: dict) -> None:
-    valid, z, D = g["valid"], g["z"], g["diopters"]
-    occluded = valid & (z < OCCLUSION_MM)   # something touching the sensor, not a viewing distance
-    viewing = valid & ~occluded
-    n_valid = valid.sum(axis=(-2, -1))
-    n_occ = occluded.sum(axis=(-2, -1))
+def _vergence(mm: np.ndarray) -> np.ndarray:
+    """Distance -> diopters for per-frame summaries; NaN stays NaN."""
+    with np.errstate(invalid="ignore"):
+        return np.where(np.isfinite(mm), tb.to_diopters(np.nan_to_num(mm, nan=tb.NO_RETURN_SENTINEL_MM)), np.nan)
+
+
+def write_per_frame_csv(path: Path, rec: tb.Recording, g: dict, fs: dict) -> None:
+    n_valid = g["valid"].sum(axis=(-2, -1))
     n_amb = g["ambiguous"].sum(axis=(-2, -1))
-    zv = np.where(viewing, z, np.nan)
-    dv = np.where(viewing, D, np.nan)
-    with warnings.catch_warnings():  # all-NaN frames (no valid zone) -> NaN, written blank
-        warnings.simplefilter("ignore", RuntimeWarning)
-        med_mm, near_mm = np.nanmedian(zv, axis=(-2, -1)), np.nanmin(zv, axis=(-2, -1))
-        med_D, near_D = np.nanmedian(dv, axis=(-2, -1)), np.nanmax(dv, axis=(-2, -1))
+    # Column order: the original columns first (unchanged), new summaries appended.
+    # (column name, distance mm, vergence D). Medians use the median of the zones' own
+    # vergences; for the nearest summaries 1000 / distance is exact.
+    cols = [("median", fs["field_median"], fs["field_median_D"]),
+            ("nearest", fs["nearest"], _vergence(fs["nearest"])),
+            ("nearest_confirmed", fs["nearest_confirmed"], _vergence(fs["nearest_confirmed"])),
+            ("central_median", fs["central_median"], fs["central_median_D"])]
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["time_utc", "time_utc_s", "valid_zones", "occluded_zones", "ambiguous_zones",
-                    "median_mm", "median_D", "nearest_mm", "nearest_D"])
-        for i in range(valid.shape[0]):
+        header = ["time_utc", "time_utc_s", "valid_zones", "occluded_zones", "ambiguous_zones"]
+        for name, _, _ in cols:
+            header += [f"{name}_mm", f"{name}_D"]
+        w.writerow(header + ["near_fraction"])
+        for i in range(n_valid.shape[0]):
             t = rec.times_utc_s[i]
-            w.writerow([_iso(t), _fmt(t, 3), int(n_valid[i]), int(n_occ[i]), int(n_amb[i]),
-                        _fmt(med_mm[i], 0), _fmt(med_D[i], 3), _fmt(near_mm[i], 0), _fmt(near_D[i], 3)])
+            row = [_iso(t), _fmt(t, 3), int(n_valid[i]), int(fs["occluded_zones"][i]), int(n_amb[i])]
+            for _, mm, d in cols:
+                row += [_fmt(mm[i], 0), _fmt(d[i], 3)]
+            w.writerow(row + [_fmt(fs["near_fraction"][i], 3)])
 
 
 def write_arrays(path: Path, rec: tb.Recording, g: dict, thresholds: Path) -> None:
@@ -225,10 +245,11 @@ def process(path: str, out_root: "str | None", thresholds: Path) -> Path:
 
     g = gate_recording(rec)
     s = summarise(rec, g)
-    write_summary(out / "summary.txt", rec, s, thresholds)
+    fs = tb.frame_summaries(g["z"], g["valid"])
+    write_summary(out / "summary.txt", rec, s, thresholds, fs)
     write_bands_csv(out / "bands.csv", s)
     write_histogram_csv(out / "dioptric_histogram.csv", s)
-    write_per_frame_csv(out / "per_frame.csv", rec, g)
+    write_per_frame_csv(out / "per_frame.csv", rec, g, fs)
     write_arrays(out / "gated_arrays.npz", rec, g, thresholds)
     return out
 

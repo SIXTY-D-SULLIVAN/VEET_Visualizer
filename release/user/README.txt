@@ -63,8 +63,9 @@ Apart from the "Written" timestamp line they should match.
 summary.txt
     Start here. The recording's details, the gate parameters to quote
     (gate version, a, k), and the headline results: share of zone-time kept
-    and excluded, median and mean vergence, and the share of valid time in
-    each reporting band (< 10 cm up to >= 2 m).
+    and excluded, median and mean vergence, the share of valid time in
+    each reporting band (< 10 cm up to >= 2 m), and, for each per-frame
+    summary, the share of samples and hours nearer than 40 cm and 20 cm.
 
 bands.csv
     One row per reporting band: distance and dioptre range, valid
@@ -75,17 +76,34 @@ dioptric_histogram.csv
     everything nearer than 10 cm.
 
 per_frame.csv
-    One row per sample:
+    One row per sample. The distance columns are the white paper's named
+    per-frame summaries (Section 3.5), each in mm and in diopters (D):
       time_utc, time_utc_s   sample time (ISO text, and seconds since 1970)
       valid_zones            zones (of 48) the gate accepted
       occluded_zones         accepted zones nearer than 10 cm (sensor covered
-                             or touched; left out of the distances below)
+                             or touched; left out of every summary below)
       ambiguous_zones        zones excluded because neither return could be
                              trusted
-      median_mm, median_D    median distance over accepted zones, in mm and D
-      nearest_mm, nearest_D  nearest accepted zone
-    Distance columns are blank when no zone is accepted. "No return"
-    (nothing in range) is coded as 2000 mm = 0.5 D.
+      median_mm, median_D    field_median: median over all accepted zones
+      nearest_mm, nearest_D  nearest: the nearest accepted zone
+      nearest_confirmed_mm/_D
+                             nearest_confirmed: the nearest accepted zone that
+                             a neighbouring accepted zone agrees with (within
+                             15% of its distance), so one stray zone cannot
+                             set the value
+      central_median_mm/_D   central_median: median of the accepted zones in
+                             the central 4 x 4 (straight ahead of the head;
+                             not necessarily where the eyes are looking)
+      near_fraction          share of accepted zones nearer than 40 cm (0-1)
+    Distance columns are blank when no zone is used. "No return" (nothing in
+    range) is coded as 2000 mm = 0.5 D.
+
+    If you want one number per sample, such as "distance to the closest
+    object", use one of these columns rather than computing your own, and
+    name the summary when you report results: on the same data they differ
+    several-fold. All of them describe the scene in front of the wearer; the
+    sensor does not track the eyes, so none says where the wearer is looking. Turning samples into near-work episodes (minimum duration,
+    gaps allowed) is not defined by this method; state the rule you use.
 
 gated_arrays.npz
     For your own analysis in Python: per-zone resolved distance (z_mm),
